@@ -247,3 +247,13 @@ test("player type persists, defaults to site and reaches only the direct live to
   assert.equal((await api("/api/playback?channel=nova&playerType=invalid")).status, 400);
   assert.equal(requests.length, 2);
 });
+
+test("DNS64 duplicates select the public IPv4 endpoint and preserve mixed-address blocking", async () => {
+  const { checkedAddresses } = await import("../scripts/relay.mjs");
+  const a = { family: 4, address: "18.67.153.78" };
+  const translated = { family: 6, address: "64:ff9b::1243:994e" };
+  assert.deepEqual(checkedAddresses([translated, a]), [a]);
+  assert.throws(() => checkedAddresses([translated]));
+  assert.throws(() => checkedAddresses([a, { family: 4, address: "127.0.0.1" }]));
+  assert.throws(() => checkedAddresses([{ family: 6, address: "64:ff9b::7f00:1" }, { family: 4, address: "127.0.0.1" }]));
+});

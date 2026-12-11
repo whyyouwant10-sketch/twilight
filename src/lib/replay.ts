@@ -16,7 +16,14 @@ export function timestamp(seconds: number): string {
 
 interface ReplayInfo { id: string; duration: number }
 
-export function bindBroadcastTimeline(stream: Stream, archive: () => ReplayInfo | null, seekArchive: (position: ReplayPosition) => void): () => void {
+export function archiveBackPosition(info: ReplayInfo | null, current: number, nativeEnd: number, inArchive: boolean): ReplayPosition | null {
+  if (!info || info.duration < 1 || (!inArchive && nativeEnd <= 0)) return null;
+  const end = Math.floor(info.duration) - 1;
+  const position = inArchive ? current : end - Math.max(0, nativeEnd - current);
+  return position > 0 ? { id: info.id, seconds: Math.max(0, Math.min(end, Math.floor(position - 5))) } : null;
+}
+
+export function bindBroadcastTimeline(stream: Stream, archive: () => ReplayInfo | null, seekArchive: (position: ReplayPosition) => void) {
   const range = document.querySelector<HTMLInputElement>("#broadcast-time")!;
   const output = document.querySelector<HTMLOutputElement>("#broadcast-clock")!;
   const video = document.querySelector<HTMLVideoElement>("#player-video")!;
@@ -83,5 +90,12 @@ export function bindBroadcastTimeline(stream: Stream, archive: () => ReplayInfo 
   const poll = window.setInterval(() => void refresh(), 15000);
   update();
   void refresh();
-  return () => { clearInterval(tick); clearInterval(poll); lifetime.abort(); };
+  return {
+    backPosition(current: number) {
+      const active = archive();
+      const ranges = video.seekable;
+      return archiveBackPosition(active ?? published, current, ranges.length ? ranges.end(ranges.length - 1) : 0, !!active);
+    },
+    dispose() { clearInterval(tick); clearInterval(poll); lifetime.abort(); },
+  };
 }

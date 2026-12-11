@@ -1,3 +1,5 @@
+import type { ReplayPosition } from "./replay.js";
+
 type PlaybackWindow = Pick<HTMLVideoElement, "buffered" | "seekable">;
 
 function availableRanges(video: PlaybackWindow, playlistStart: number): [number, number][] {
@@ -41,7 +43,7 @@ export function livePosition(sync: number | null, ranges: TimeRanges): number | 
   return Math.max(ranges.start(last), ranges.end(last) - 1);
 }
 
-export function bindPlayerControls(video: HTMLVideoElement, hls: Hls, notify: (message: string) => void, returnLive?: () => void): () => void {
+export function bindPlayerControls(video: HTMLVideoElement, hls: Hls, notify: (message: string) => void, returnLive?: () => void, archiveBack?: (current: number) => ReplayPosition | null, seekBack?: (position: ReplayPosition) => void): () => void {
   const shell = video.closest<HTMLElement>(".player-shell")!;
   const button = (action: string) => shell.querySelector<HTMLButtonElement>(`[data-player="${action}"]`)!;
   const play = button("play"), mute = button("mute"), live = button("live"), pip = button("pip");
@@ -71,7 +73,7 @@ export function bindPlayerControls(video: HTMLVideoElement, hls: Hls, notify: (m
     live.disabled = !returnLive && target === null;
     const ranges = availableRanges(video, hls.latestLevelDetails?.fragmentStart ?? 0);
     const current = pausedAt ?? video.currentTime;
-    back.disabled = !video.readyState || skipPosition(current, -5, ranges, target) === null;
+    back.disabled = !video.readyState || (skipPosition(current, -5, ranges, target) === null && !archiveBack?.(current));
     forward.disabled = !video.readyState || skipPosition(current, 5, ranges, target) === null;
     status.textContent = !video.readyState ? "Connecting…" : video.paused ? "Paused" : atLive ? "Live" : lag > 2 ? `${Math.round(lag)}s behind live` : "Playing";
     status.classList.toggle("at-live", atLive);
@@ -127,7 +129,12 @@ export function bindPlayerControls(video: HTMLVideoElement, hls: Hls, notify: (m
 
   function skip(delta: -5 | 5): void {
     const ranges = availableRanges(video, hls.latestLevelDetails?.fragmentStart ?? 0);
-    const target = skipPosition(pausedAt ?? video.currentTime, delta, ranges, edge());
+    const current = pausedAt ?? video.currentTime;
+    const target = skipPosition(current, delta, ranges, edge());
+    if (delta === -5 && (target === null || target > current - 5) && seekBack) {
+      const earlier = archiveBack?.(current);
+      if (earlier) { seekBack(earlier); return; }
+    }
     if (target === null) return;
     allowDelayedPlayback();
     if (video.paused) pausedAt = target;

@@ -70,3 +70,13 @@ test("clicking live video preserves playback, and activity reveals idle controls
   assert.equal(video.paused, false);
   dispose();
 });
+
+test("rewind crosses the live playlist boundary and stops at the start of the archive", async () => {
+  const { archiveBackPosition } = await import("../dist/lib/replay.js");
+  const archive = { id: "123", duration: 1001 };
+  assert.deepEqual(archiveBackPosition(archive, 10, 40, false), { id: "123", seconds: 965 });
+  assert.deepEqual(archiveBackPosition(archive, 965, 1000, true), { id: "123", seconds: 960 });
+  assert.deepEqual(archiveBackPosition(archive, 2, 1000, true), { id: "123", seconds: 0 });
+  assert.equal(archiveBackPosition(archive, 0, 1000, true), null);
+  assert.equal(archiveBackPosition(null, 10, 40, false), null);
+});

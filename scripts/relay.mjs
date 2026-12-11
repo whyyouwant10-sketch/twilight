@@ -22,12 +22,25 @@ export function publicAddress(address) {
   return isIP(address) === 6 && /^[23]/.test(address) && !blocked.check(address, "ipv6");
 }
 
-async function publicAddresses(hostname) {
-  const addresses = await dns.lookup(hostname, { all: true });
+export function checkedAddresses(records) {
+  // DNS64 may return a translated copy of each A record. Connect to the
+  // validated IPv4 address directly and never hand the translation to TLS.
+  const ipv4 = new Set(records.filter(r => r.family === 4).map(r => r.address));
+  const addresses = records.filter(({ address, family }) => {
+    if (family !== 6 || !address.startsWith("64:ff9b::")) return true;
+    const words = address.slice(9).split(":");
+    if (words.length !== 2 || !words.every(word => /^[0-9a-f]{1,4}$/i.test(word))) return true;
+    const [hi, lo] = words.map(word => parseInt(word, 16));
+    return !ipv4.has([hi >> 8, hi & 255, lo >> 8, lo & 255].join("."));
+  });
   if (!addresses.length || !addresses.every(item => publicAddress(item.address))) {
     throw new InvalidRelayUrl("Blocked relay address");
   }
   return addresses;
+}
+
+async function publicAddresses(hostname) {
+  return checkedAddresses(await dns.lookup(hostname, { all: true }));
 }
 
 function checkedLookup(hostname, options, callback) {

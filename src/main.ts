@@ -28,7 +28,8 @@ let categories: Category[] = [];
 let chat: ChatMessage[] = [];
 let selectedStream: Stream | undefined;
 let archiveLogin = "";
-let disposeTimeline: (() => void) | undefined;
+let viewerTimer: number | undefined;
+let timeline: ReturnType<typeof bindBroadcastTimeline> | undefined;
 let replayPosition: ReplayPosition | null = null;
 let query = "";
 let activeCategory: string | null = null;
@@ -219,7 +220,7 @@ function watchView(): string {
     <div class="transport-group"><button data-player="play" title="Play or pause" disabled>Play</button><button data-player="back" aria-label="Back 5 seconds" title="Back 5 seconds (←)" disabled>−5s</button><button data-player="forward" aria-label="Forward 5 seconds" title="Forward 5 seconds (→)" disabled>+5s</button><button data-player="live" title="Jump to the live edge (L)" disabled>Go live</button><a id="open-current-replay" target="_blank" rel="noopener noreferrer" hidden>Open replay on Twitch</a><span class="playback-status">Connecting…</span></div>
     <div class="sound-group"><button data-player="mute" title="Toggle sound (M)">Mute</button><input class="player-volume" type="range" min="0" max="1" step="0.01" aria-label="Volume"></div>
     <div class="view-group"><select id="quality-select" aria-label="Playback quality"><option value="-1">Auto quality</option></select><button data-player="pip" title="Picture in picture" aria-label="Picture in picture">PiP</button><button data-player="fullscreen" title="Toggle fullscreen (F)">Fullscreen</button></div>
-  </div></div>`}</div><div class="stream-info"><div class="stream-info-row"><div><div class="eyebrow">Live channel</div><h2>${escapeHtml(selectedStream.displayName)}</h2></div><button class="favorite ${isFavorite(selectedStream) ? "saved" : ""}" data-favorite="${escapeHtml(selectedStream.userName)}" aria-label="Favorite ${escapeHtml(selectedStream.displayName)}">${isFavorite(selectedStream) ? "★" : "☆"}</button></div><p>${escapeHtml(selectedStream.title)}</p><div class="tag-row">${selectedStream.tags.map((tag) => `<span class="tag">${escapeHtml(tag)}</span>`).join("")}</div><div class="hero-actions">${provider.mode === "demo" ? "" : `<button class="ghost" data-archives>Past broadcasts</button>`}<button class="ghost" data-open-twitch="${escapeHtml(selectedStream.userName)}">Open on Twitch</button></div></div></section>${chatPanel()}</div>`;
+  </div></div>`}</div><div class="stream-info"><div class="stream-info-row"><div><div class="eyebrow">Live channel · <span id="live-viewers">${selectedStream.viewerCount.toLocaleString()} viewers</span></div><h2>${escapeHtml(selectedStream.displayName)}</h2></div><button class="favorite ${isFavorite(selectedStream) ? "saved" : ""}" data-favorite="${escapeHtml(selectedStream.userName)}" aria-label="Favorite ${escapeHtml(selectedStream.displayName)}">${isFavorite(selectedStream) ? "★" : "☆"}</button></div><p>${escapeHtml(selectedStream.title)}</p><div class="tag-row">${selectedStream.tags.map((tag) => `<span class="tag">${escapeHtml(tag)}</span>`).join("")}</div><div class="hero-actions">${provider.mode === "demo" ? "" : `<button class="ghost" data-archives>Past broadcasts</button>`}<button class="ghost" data-open-twitch="${escapeHtml(selectedStream.userName)}">Open on Twitch</button></div></div></section>${chatPanel()}</div>`;
 }
 
 function chatPanel(): string {
@@ -291,7 +292,7 @@ async function attemptPlay(video: HTMLVideoElement): Promise<void> {
   }
 }
 
-function mountPlayer(stream: Stream): void {
+function mountPlayer(stream: Stream, playOnLoad = true): void {
   const video = document.querySelector<HTMLVideoElement>("#player-video");
   const HlsCtor = window.Hls;
   stopPlayer();
@@ -299,6 +300,7 @@ function mountPlayer(stream: Stream): void {
     showToast("This browser cannot play Twitch HLS streams.");
     return;
   }
+  video.autoplay = playOnLoad;
   stats.track({ id: stream.id, channel: stream.displayName, title: stream.title, kind: "Live" }, video);
   const instance = new HlsCtor({
     lowLatencyMode: !replayPosition && settings.lowLatency,
@@ -316,12 +318,20 @@ function mountPlayer(stream: Stream): void {
   unbindPlayerControls = bindPlayerControls(video, instance, showToast, replayPosition ? () => {
     replayPosition = null;
     mountPlayer(stream);
-  } : undefined);
+  } : undefined, current => timeline?.backPosition(current) ?? null, position => {
+    if (replayPosition?.id === position.id) {
+      video.currentTime = position.seconds;
+    } else {
+      const playing = !video.paused;
+      replayPosition = position;
+      mountPlayer(stream, playing);
+    }
+  });
   instance.attachMedia(video);
   instance.on(HlsCtor.Events.MANIFEST_PARSED, () => {
     playerRetries = 0;
     populateQualityLevels();
-    void attemptPlay(video);
+    if (playOnLoad) void attemptPlay(video);
   });
   instance.on(HlsCtor.Events.ERROR, (_event, data) => {
     if (!data?.fatal) return;
@@ -357,8 +367,9 @@ function mountPlayer(stream: Stream): void {
 function render(): void {
   // Directory requests can finish while an archive is playing. Keep its iframe mounted.
   if (view === "archives" && document.getElementById("archives")) return;
-  disposeTimeline?.();
-  disposeTimeline = undefined;
+  clearInterval(viewerTimer);
+  timeline?.dispose();
+  timeline = undefined;
   stopPlayer();
   if (view !== "watch") replayPosition = null;
   const content = view === "home" ? homeView() : view === "following" ? followingView() : view === "browse" ? browseView() : view === "watch" ? watchView() : view === "archives" ? pageHeader("◷", "Past broadcasts", "Browse a channel’s recorded streams.") + '<section id="archives"></section>' : settingsView();
@@ -593,7 +604,21 @@ function bindEvents(): void {
   });
   if (selectedStream && view === "watch") {
     const stream = selectedStream;
-    if (provider.mode !== "demo") disposeTimeline = bindBroadcastTimeline(stream, () => replayPosition && {
+    const count = document.querySelector("#live-viewers");
+    if (count && provider.mode !== "demo") {
+      let refreshing = false;
+      viewerTimer = window.setInterval(async () => {
+        if (refreshing || document.hidden) return;
+        refreshing = true;
+        try {
+          const streams = await provider.getFollowedStreams([stream.userName]);
+          const live = streams.find(item => item.id === stream.id);
+          if (count.isConnected) count.textContent = live ? `${live.viewerCount.toLocaleString()} viewers` : "Offline";
+        } catch { /* Keep the last known count during a network interruption. */ }
+        finally { refreshing = false; }
+      }, 30000);
+    }
+    if (provider.mode !== "demo") timeline = bindBroadcastTimeline(stream, () => replayPosition && {
       id: replayPosition.id, duration: hls?.latestLevelDetails?.edge ?? 0,
     }, position => {
       const video = document.querySelector<HTMLVideoElement>("#player-video");
